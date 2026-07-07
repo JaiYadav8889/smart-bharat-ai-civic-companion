@@ -30,4 +30,4 @@ To build an intelligent AI companion that helps people learn, solve problems, an
 1. Clone this repository:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/JaiYadav8889/smart-bharat-ai-civic-companion.git
