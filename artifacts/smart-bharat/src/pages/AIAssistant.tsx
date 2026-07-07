@@ -1,15 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Layout } from '@/components/Layout';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Bot, User, Paperclip, Loader2 } from 'lucide-react';
+import { Send, Bot, User, Paperclip, Loader2, RefreshCw } from 'lucide-react';
 
 interface Message {
   id: string;
   sender: 'ai' | 'user';
   text: string;
+  /** When true the bubble shows the retrying indicator instead of text */
+  retrying?: boolean;
 }
 
-// API message format for Gemini
 interface ApiMessage {
   role: 'user' | 'model';
   text: string;
@@ -28,10 +29,15 @@ const suggestedQuestions = [
 
 const API_BASE = '/api';
 
+type StreamCallbacks = {
+  onToken: (token: string) => void;
+  onRetrying: (attempt: number) => void;
+};
+
 async function streamChat(
   apiMessages: ApiMessage[],
-  onToken: (token: string) => void,
-  signal: AbortSignal
+  { onToken, onRetrying }: StreamCallbacks,
+  signal: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
@@ -63,12 +69,42 @@ async function streamChat(
       if (!line.startsWith('data: ')) continue;
       const payload = line.slice(6).trim();
       if (payload === '[DONE]') return;
+
       try {
-        const parsed = JSON.parse(payload) as { text?: string; error?: string };
-        if (parsed.error) throw new Error(parsed.error);
-        if (parsed.text) onToken(parsed.text);
+        const parsed = JSON.parse(payload) as {
+          text?: string;
+          error?: string;
+          status?: string;
+          attempt?: number;
+          exhausted?: boolean;
+        };
+
+        if (parsed.error) {
+          // Give users a human-readable message instead of raw API text
+          const isOverload =
+            parsed.error.includes('503') ||
+            parsed.error.includes('high demand') ||
+            parsed.error.includes('overloaded') ||
+            parsed.error.includes('RESOURCE_EXHAUSTED') ||
+            parsed.exhausted;
+
+          throw new Error(
+            isOverload
+              ? 'The AI service is temporarily unavailable due to high demand. Please try again in a moment.'
+              : parsed.error,
+          );
+        }
+
+        if (parsed.status === 'retrying' && parsed.attempt !== undefined) {
+          onRetrying(parsed.attempt);
+          continue;
+        }
+
+        if (parsed.text) {
+          onToken(parsed.text);
+        }
       } catch (e) {
-        if (e instanceof SyntaxError) continue; // malformed chunk — skip
+        if (e instanceof SyntaxError) continue;
         throw e;
       }
     }
@@ -88,7 +124,7 @@ export default function AIAssistant() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Cancel any in-flight stream on unmount
+  // Cancel in-flight stream on unmount
   useEffect(() => () => { abortRef.current?.abort(); }, []);
 
   const scrollToBottom = () => {
@@ -99,7 +135,6 @@ export default function AIAssistant() {
     scrollToBottom();
   }, [messages, isTyping]);
 
-  // Build API message history from chat messages (skip the welcome message)
   const buildApiHistory = (msgs: Message[]): ApiMessage[] =>
     msgs
       .filter(m => m.id !== 'welcome')
@@ -111,7 +146,6 @@ export default function AIAssistant() {
   const handleSend = async (text: string) => {
     if (!text.trim() || isTyping) return;
 
-    // Abort any in-flight request
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -121,11 +155,9 @@ export default function AIAssistant() {
     setInput('');
     setIsTyping(true);
 
-    // Construct the AI message id up front so we can stream into it
     const aiMsgId = `ai-${Date.now()}`;
     let accumulated = '';
 
-    // Build history including the new user message
     const historyBeforeAi = buildApiHistory([...messages, userMsg]);
 
     try {
@@ -135,22 +167,36 @@ export default function AIAssistant() {
 
       await streamChat(
         historyBeforeAi,
-        (token) => {
-          accumulated += token;
-          setMessages(prev =>
-            prev.map(m => m.id === aiMsgId ? { ...m, text: accumulated } : m)
-          );
+        {
+          onToken: (token) => {
+            accumulated += token;
+            setMessages(prev =>
+              prev.map(m =>
+                m.id === aiMsgId ? { ...m, text: accumulated, retrying: false } : m
+              )
+            );
+          },
+          onRetrying: (_attempt) => {
+            // Only show the retrying indicator if no real text has arrived yet
+            if (!accumulated) {
+              setMessages(prev =>
+                prev.map(m =>
+                  m.id === aiMsgId ? { ...m, retrying: true } : m
+                )
+              );
+            }
+          },
         },
         controller.signal,
       );
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      const errorText = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
+      const errorText = err instanceof Error
+        ? err.message
+        : 'Something went wrong. Please try again.';
       setMessages(prev =>
         prev.map(m =>
-          m.id === aiMsgId
-            ? { ...m, text: `⚠️ ${errorText}` }
-            : m
+          m.id === aiMsgId ? { ...m, text: `⚠️ ${errorText}`, retrying: false } : m
         )
       );
     } finally {
@@ -174,11 +220,11 @@ export default function AIAssistant() {
   return (
     <Layout>
       <div className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex gap-6 h-[calc(100vh-64px)]">
-        
+
         {/* Left Sidebar (Desktop) */}
         <div className="hidden lg:flex flex-col w-80 shrink-0 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
           <div className="p-4 border-b border-gray-100 bg-gray-50/50">
-            <button 
+            <button
               onClick={handleNewConversation}
               className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-primary text-white font-medium rounded-xl hover:bg-primary/90 transition-colors"
             >
@@ -205,7 +251,7 @@ export default function AIAssistant() {
 
         {/* Main Chat Area */}
         <div className="flex-1 flex flex-col bg-gray-50 rounded-2xl shadow-sm border border-gray-200 overflow-hidden relative">
-          
+
           {/* Header */}
           <div className="px-6 py-4 bg-white border-b border-gray-200 flex items-center justify-between z-10 shrink-0">
             <div className="flex items-center gap-4">
@@ -241,16 +287,22 @@ export default function AIAssistant() {
                   >
                     {msg.sender === 'user' ? <User className="w-5 h-5" /> : <Bot className="w-5 h-5" />}
                   </div>
-                  
+
                   {/* Bubble */}
                   <div className={`px-5 py-3.5 rounded-2xl shadow-sm whitespace-pre-wrap text-[15px] leading-relaxed
-                    ${msg.sender === 'user' 
-                      ? 'bg-primary text-white rounded-br-none' 
+                    ${msg.sender === 'user'
+                      ? 'bg-primary text-white rounded-br-none'
                       : 'bg-white text-gray-800 border border-gray-100 rounded-bl-none'
                     }`}
                   >
-                    {msg.text === '' && msg.sender === 'ai' ? (
-                      /* Streaming placeholder — dots until first token arrives */
+                    {msg.retrying ? (
+                      /* Retrying indicator */
+                      <span className="flex items-center gap-2 text-amber-600 text-sm font-medium">
+                        <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                        The AI service is temporarily busy. Retrying…
+                      </span>
+                    ) : msg.text === '' && msg.sender === 'ai' ? (
+                      /* Waiting for first token — bouncing dots */
                       <span className="flex gap-1.5 items-center py-0.5">
                         <motion.span className="w-2 h-2 bg-gray-400 rounded-full inline-block" animate={{ y: [0, -5, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0 }} />
                         <motion.span className="w-2 h-2 bg-gray-400 rounded-full inline-block" animate={{ y: [0, -5, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.2 }} />
@@ -273,7 +325,6 @@ export default function AIAssistant() {
                 </motion.div>
               ))}
 
-              {/* Typing indicator — only shown if isTyping is true (shouldn't normally be, but kept for safety) */}
               {isTyping && (
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
@@ -298,9 +349,9 @@ export default function AIAssistant() {
           {/* Input Area */}
           <div className="p-4 bg-white border-t border-gray-200">
             <div className="flex gap-3">
-              {/* Mobile suggested queries scroll (hidden on desktop) */}
+              {/* Mobile suggested queries */}
               <div className="lg:hidden flex gap-2 overflow-x-auto pb-3 mb-2 -mx-4 px-4 scrollbar-hide">
-                {suggestedQuestions.slice(0,4).map((q, idx) => (
+                {suggestedQuestions.slice(0, 4).map((q, idx) => (
                   <button
                     key={idx}
                     onClick={() => handleSend(q)}
@@ -324,7 +375,7 @@ export default function AIAssistant() {
                 className="flex-1 max-h-32 min-h-[44px] bg-transparent border-none resize-none focus:ring-0 py-3 px-2 text-gray-700 text-base"
                 rows={1}
               />
-              <button 
+              <button
                 onClick={() => handleSend(input)}
                 disabled={!input.trim() || isTyping}
                 className="p-3 bg-primary text-white rounded-xl hover:bg-primary/90 disabled:opacity-50 disabled:hover:bg-primary transition-colors shadow-sm"
