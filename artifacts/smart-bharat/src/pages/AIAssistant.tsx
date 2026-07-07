@@ -9,6 +9,12 @@ interface Message {
   text: string;
 }
 
+// API message format for Gemini
+interface ApiMessage {
+  role: 'user' | 'model';
+  text: string;
+}
+
 const suggestedQuestions = [
   "I lost my Aadhaar card",
   "Schemes for students",
@@ -20,87 +26,53 @@ const suggestedQuestions = [
   "Voter ID registration"
 ];
 
-function getMockResponse(question: string): string {
-  const q = question.toLowerCase();
-  
-  if (q.includes('aadhaar') || q.includes('lost')) {
-    return `To replace your lost Aadhaar card, follow these steps:
+const API_BASE = '/api';
 
-1. **Visit UIDAI website** (uidai.gov.in) or the mAadhaar app
-2. **Click 'Order Aadhaar Reprint'**
-3. Enter your 12-digit Aadhaar number or VID
-4. Verify with OTP on registered mobile
-5. Pay ₹50 (including GST) online
-6. Receive printed Aadhaar in 5-7 working days
+async function streamChat(
+  apiMessages: ApiMessage[],
+  onToken: (token: string) => void,
+  signal: AbortSignal
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: apiMessages }),
+    signal,
+  });
 
-📍 Alternatively, visit your nearest Aadhaar Seva Kendra.
-📞 Helpline: 1947`;
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: 'Request failed' }));
+    throw new Error(err.error || `HTTP ${response.status}`);
   }
-  
-  if (q.includes('scheme') || q.includes('student')) {
-    return `Here are government schemes available for students:
 
-🎓 **National Scholarship Portal** — Merit-based scholarships from ₹5,000 to ₹50,000/year
-📚 **PM Vidya Lakshmi** — Education loans up to ₹6.5 lakh without collateral
-🏫 **Eklavya Schools** — Free quality education for tribal students
-💻 **PM e-VIDYA** — Free online education resources
-🎯 **INSPIRE Scholarship** — ₹5,000/month for science students
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('No response body');
 
-Would you like details on eligibility for any specific scheme?`;
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+
+    for (const line of lines) {
+      if (!line.startsWith('data: ')) continue;
+      const payload = line.slice(6).trim();
+      if (payload === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(payload) as { text?: string; error?: string };
+        if (parsed.error) throw new Error(parsed.error);
+        if (parsed.text) onToken(parsed.text);
+      } catch (e) {
+        if (e instanceof SyntaxError) continue; // malformed chunk — skip
+        throw e;
+      }
+    }
   }
-  
-  if (q.includes('passport')) {
-    return `Here's how to apply for a new passport:
-
-📋 **Step-by-Step Process:**
-1. Register at **passportindia.gov.in**
-2. Fill the online application form (Form 1)
-3. Book an appointment at nearest Passport Seva Kendra
-4. Pay fees: ₹1,500 (Normal) or ₹3,500 (Tatkaal)
-5. Visit PSK with original documents
-6. Biometric collection + photo
-7. Police verification
-8. Passport delivered in 7-15 days (Normal) or 1-3 days (Tatkaal)
-
-📄 **Required Documents:**
-• Proof of Address
-• Proof of Date of Birth
-• Aadhaar Card
-• Passport size photos`;
-  }
-  
-  if (q.includes('pothole') || q.includes('road') || q.includes('complaint')) {
-    return `To report a pothole or road issue:
-
-🔧 **Method 1: Smart Bharat App**
-• Go to Complaints section
-• Select 'Road & Infrastructure' department
-• Upload a photo and location
-• Get complaint ID instantly
-
-📱 **Method 2: CPGRAMS**
-• Visit pgportal.gov.in
-• Lodge complaint under PWD/Municipal Corporation
-
-📞 **Method 3: Helplines**
-• NHAI: 1033
-• Local Municipal: 1916
-
-⏱️ Resolution time: Usually 7-15 working days
-
-Would you like me to register your complaint right now?`;
-  }
-  
-  return `I understand you're asking about "${question}". Let me help you with that.
-
-I can assist you with:
-• 🏛️ Government schemes and eligibility
-• 📄 Document requirements for any service
-• 🗳️ Voter ID, Aadhaar, PAN, Passport services
-• 🚧 Registering and tracking civic complaints
-• 💰 Subsidies, loans, and financial assistance
-
-Could you provide more details about what you need help with? I'm here to guide you step by step.`;
 }
 
 export default function AIAssistant() {
@@ -114,28 +86,76 @@ export default function AIAssistant() {
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Cancel any in-flight stream on unmount
+  useEffect(() => () => { abortRef.current?.abort(); }, []);
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
   useEffect(() => {
     scrollToBottom();
   }, [messages, isTyping]);
 
-  const handleSend = (text: string) => {
-    if (!text.trim()) return;
+  // Build API message history from chat messages (skip the welcome message)
+  const buildApiHistory = (msgs: Message[]): ApiMessage[] =>
+    msgs
+      .filter(m => m.id !== 'welcome')
+      .map(m => ({
+        role: m.sender === 'user' ? 'user' : 'model',
+        text: m.text,
+      }));
 
-    const userMsgId = Date.now().toString();
-    setMessages(prev => [...prev, { id: userMsgId, sender: 'user', text: text.trim() }]);
+  const handleSend = async (text: string) => {
+    if (!text.trim() || isTyping) return;
+
+    // Abort any in-flight request
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const userMsg: Message = { id: Date.now().toString(), sender: 'user', text: text.trim() };
+    setMessages(prev => [...prev, userMsg]);
     setInput('');
     setIsTyping(true);
 
-    setTimeout(() => {
-      const responseText = getMockResponse(text.trim());
-      setMessages(prev => [...prev, { id: Date.now().toString(), sender: 'ai', text: responseText }]);
+    // Construct the AI message id up front so we can stream into it
+    const aiMsgId = `ai-${Date.now()}`;
+    let accumulated = '';
+
+    // Build history including the new user message
+    const historyBeforeAi = buildApiHistory([...messages, userMsg]);
+
+    try {
+      // Insert a blank AI message to stream into
+      setMessages(prev => [...prev, { id: aiMsgId, sender: 'ai', text: '' }]);
       setIsTyping(false);
-    }, 1500);
+
+      await streamChat(
+        historyBeforeAi,
+        (token) => {
+          accumulated += token;
+          setMessages(prev =>
+            prev.map(m => m.id === aiMsgId ? { ...m, text: accumulated } : m)
+          );
+        },
+        controller.signal,
+      );
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      const errorText = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
+      setMessages(prev =>
+        prev.map(m =>
+          m.id === aiMsgId
+            ? { ...m, text: `⚠️ ${errorText}` }
+            : m
+        )
+      );
+    } finally {
+      setIsTyping(false);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -143,6 +163,12 @@ export default function AIAssistant() {
       e.preventDefault();
       handleSend(input);
     }
+  };
+
+  const handleNewConversation = () => {
+    abortRef.current?.abort();
+    setMessages([messages[0]]);
+    setIsTyping(false);
   };
 
   return (
@@ -153,7 +179,7 @@ export default function AIAssistant() {
         <div className="hidden lg:flex flex-col w-80 shrink-0 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
           <div className="p-4 border-b border-gray-100 bg-gray-50/50">
             <button 
-              onClick={() => setMessages([messages[0]])}
+              onClick={handleNewConversation}
               className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-primary text-white font-medium rounded-xl hover:bg-primary/90 transition-colors"
             >
               <Bot className="w-5 h-5" />
@@ -167,7 +193,8 @@ export default function AIAssistant() {
                 <button
                   key={idx}
                   onClick={() => handleSend(q)}
-                  className="block w-full text-left px-4 py-3 rounded-xl text-sm text-gray-700 bg-gray-50 hover:bg-gray-100 transition-colors border border-transparent hover:border-gray-200"
+                  disabled={isTyping}
+                  className="block w-full text-left px-4 py-3 rounded-xl text-sm text-gray-700 bg-gray-50 hover:bg-gray-100 transition-colors border border-transparent hover:border-gray-200 disabled:opacity-50"
                 >
                   {q}
                 </button>
@@ -192,7 +219,7 @@ export default function AIAssistant() {
                 <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
                   Sahayak AI <span className="text-xl">🤖</span>
                 </h2>
-                <p className="text-xs font-medium text-gray-500">Your 24/7 Civic Companion</p>
+                <p className="text-xs font-medium text-gray-500">Powered by Google Gemini · Your 24/7 Civic Companion</p>
               </div>
             </div>
           </div>
@@ -222,22 +249,31 @@ export default function AIAssistant() {
                       : 'bg-white text-gray-800 border border-gray-100 rounded-bl-none'
                     }`}
                   >
-                    {/* Render markdown-like bold text manually for mock response simplicity */}
-                    {msg.text.split('\n').map((line, i) => {
-                      if (line.includes('**')) {
-                        const parts = line.split('**');
-                        return (
-                          <span key={i} className="block">
-                            {parts.map((part, j) => (j % 2 === 1 ? <strong key={j}>{part}</strong> : part))}
-                          </span>
-                        );
-                      }
-                      return <span key={i} className="block">{line}</span>;
-                    })}
+                    {msg.text === '' && msg.sender === 'ai' ? (
+                      /* Streaming placeholder — dots until first token arrives */
+                      <span className="flex gap-1.5 items-center py-0.5">
+                        <motion.span className="w-2 h-2 bg-gray-400 rounded-full inline-block" animate={{ y: [0, -5, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0 }} />
+                        <motion.span className="w-2 h-2 bg-gray-400 rounded-full inline-block" animate={{ y: [0, -5, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.2 }} />
+                        <motion.span className="w-2 h-2 bg-gray-400 rounded-full inline-block" animate={{ y: [0, -5, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.4 }} />
+                      </span>
+                    ) : (
+                      msg.text.split('\n').map((line, i) => {
+                        if (line.includes('**')) {
+                          const parts = line.split('**');
+                          return (
+                            <span key={i} className="block">
+                              {parts.map((part, j) => (j % 2 === 1 ? <strong key={j}>{part}</strong> : part))}
+                            </span>
+                          );
+                        }
+                        return <span key={i} className="block">{line}</span>;
+                      })
+                    )}
                   </div>
                 </motion.div>
               ))}
-              
+
+              {/* Typing indicator — only shown if isTyping is true (shouldn't normally be, but kept for safety) */}
               {isTyping && (
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
@@ -268,7 +304,8 @@ export default function AIAssistant() {
                   <button
                     key={idx}
                     onClick={() => handleSend(q)}
-                    className="shrink-0 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium rounded-full whitespace-nowrap transition-colors"
+                    disabled={isTyping}
+                    className="shrink-0 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium rounded-full whitespace-nowrap transition-colors disabled:opacity-50"
                   >
                     {q}
                   </button>
@@ -296,7 +333,7 @@ export default function AIAssistant() {
               </button>
             </div>
             <p className="text-center text-[11px] text-gray-400 mt-3 font-medium">
-              Sahayak can make mistakes. Consider verifying important information.
+              Sahayak is powered by Google Gemini. Verify important information with official sources.
             </p>
           </div>
         </div>
