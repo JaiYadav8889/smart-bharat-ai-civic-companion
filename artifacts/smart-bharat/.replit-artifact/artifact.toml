@@ -1,0 +1,27 @@
+kind = "web"
+previewPath = "/"
+title = "Smart Bharat"
+version = "1.0.0"
+id = "artifacts/smart-bharat"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 24482
+
+[services.development]
+run = "pnpm --filter @workspace/smart-bharat run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/smart-bharat", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/smart-bharat/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "24482"
+BASE_PATH = "/"
