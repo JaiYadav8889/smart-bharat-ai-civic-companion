@@ -11,6 +11,7 @@ import DocumentChecklist from '@/pages/DocumentChecklist';
 import ComplaintRegistration from '@/pages/ComplaintRegistration';
 import ComplaintTracking from '@/pages/ComplaintTracking';
 import About from '@/pages/About';
+import { LanguageProvider } from '@/lib/language-context';
 
 const queryClient = new QueryClient();
 
@@ -33,10 +34,12 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
-          <Router />
-        </WouterRouter>
-        <Toaster />
+        <LanguageProvider>
+          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
+            <Router />
+          </WouterRouter>
+          <Toaster />
+        </LanguageProvider>
       </TooltipProvider>
     </QueryClientProvider>
   );

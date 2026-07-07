@@ -2,14 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'wouter';
 import { Menu, X, Globe } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-
-const languages = ['English', 'हिंदी (Hindi)', 'ਪੰਜਾਬੀ (Punjabi)', 'मराठी (Marathi)', 'தமிழ் (Tamil)', 'বাংলা (Bengali)'];
+import { useLanguage, LANGUAGES, type Language } from '@/lib/language-context';
 
 export function Navbar() {
   const [location] = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [langDropdownOpen, setLangDropdownOpen] = useState(false);
-  const [currentLang, setCurrentLang] = useState('English');
+  const { language, setLanguage } = useLanguage();
 
   const navLinks = [
     { name: 'Home', path: '/' },
@@ -21,10 +20,14 @@ export function Navbar() {
     { name: 'About', path: '/about' },
   ];
 
-  // Close mobile menu when location changes
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [location]);
+
+  // Show "English" or the short English name for others e.g. "Hindi"
+  const displayLabel = language === 'English'
+    ? 'English'
+    : language.match(/\((\w+)\)/)?.[1] ?? language;
 
   return (
     <nav className="sticky top-0 z-50 w-full bg-white/80 backdrop-blur-md border-b border-gray-200">
@@ -55,7 +58,7 @@ export function Navbar() {
                     layoutId="navbar-underline"
                     className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary rounded-full"
                     initial={false}
-                    transition={{ type: "spring", stiffness: 300, damping: 30 }}
+                    transition={{ type: 'spring', stiffness: 300, damping: 30 }}
                   />
                 )}
               </Link>
@@ -70,34 +73,28 @@ export function Navbar() {
                 className="flex items-center gap-2 text-sm font-medium text-foreground/80 hover:text-foreground px-3 py-2 rounded-md hover:bg-gray-100/50 transition-colors"
               >
                 <Globe className="w-4 h-4" />
-                <span>{currentLang}</span>
+                <span>{displayLabel}</span>
               </button>
-              
+
               <AnimatePresence>
                 {langDropdownOpen && (
                   <>
-                    <div 
-                      className="fixed inset-0 z-40" 
-                      onClick={() => setLangDropdownOpen(false)} 
-                    />
+                    <div className="fixed inset-0 z-40" onClick={() => setLangDropdownOpen(false)} />
                     <motion.div
                       initial={{ opacity: 0, y: 10, scale: 0.95 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 10, scale: 0.95 }}
                       transition={{ duration: 0.15 }}
-                      className="absolute right-0 mt-2 w-48 rounded-xl bg-white shadow-lg border border-gray-200 z-50 overflow-hidden"
+                      className="absolute right-0 mt-2 w-52 rounded-xl bg-white shadow-lg border border-gray-200 z-50 overflow-hidden"
                     >
                       <div className="py-1">
-                        {languages.map((lang) => (
+                        {LANGUAGES.map((lang) => (
                           <button
                             key={lang}
-                            onClick={() => {
-                              setCurrentLang(lang);
-                              setLangDropdownOpen(false);
-                            }}
-                            className={`block w-full text-left px-4 py-2 text-sm ${
-                              currentLang === lang 
-                                ? 'bg-primary/10 text-primary font-medium' 
+                            onClick={() => { setLanguage(lang as Language); setLangDropdownOpen(false); }}
+                            className={`block w-full text-left px-4 py-2.5 text-sm ${
+                              language === lang
+                                ? 'bg-primary/10 text-primary font-medium'
                                 : 'text-gray-700 hover:bg-gray-50'
                             }`}
                           >
@@ -110,8 +107,8 @@ export function Navbar() {
                 )}
               </AnimatePresence>
             </div>
-            
-            <Link 
+
+            <Link
               href="/ai-assistant"
               className="inline-flex items-center justify-center px-4 py-2 text-sm font-medium rounded-full bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm transition-all hover:shadow hover:-translate-y-0.5 active:translate-y-0"
             >
@@ -159,12 +156,12 @@ export function Navbar() {
                 <div className="mb-4">
                   <p className="px-3 text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Language</p>
                   <div className="grid grid-cols-2 gap-2 px-3">
-                    {languages.map(lang => (
+                    {LANGUAGES.map((lang) => (
                       <button
                         key={lang}
-                        onClick={() => setCurrentLang(lang)}
+                        onClick={() => setLanguage(lang as Language)}
                         className={`text-left text-sm py-2 px-3 rounded-md border ${
-                          currentLang === lang ? 'border-primary text-primary bg-primary/5' : 'border-gray-200 text-gray-600'
+                          language === lang ? 'border-primary text-primary bg-primary/5' : 'border-gray-200 text-gray-600'
                         }`}
                       >
                         {lang}
